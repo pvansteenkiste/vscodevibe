@@ -1,0 +1,84 @@
+name: Deploy Azure VNet
+
+on:
+  workflow_dispatch:
+    inputs:
+      resource_group:
+        description: Existing Azure resource group
+        required: true
+        type: string
+      location:
+        description: Azure region, for example westeurope
+        required: true
+        type: string
+      vnet_name:
+        description: New virtual network name
+        required: true
+        type: string
+      address_prefix:
+        description: VNet CIDR, for example 10.42.0.0/16
+        required: true
+        type: string
+      subnet_name:
+        description: New subnet name
+        required: true
+        type: string
+      subnet_prefix:
+        description: Subnet CIDR within the VNet, for example 10.42.1.0/24
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+
+concurrency:
+  group: vnet-${{ inputs.resource_group }}-${{ inputs.vnet_name }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require main branch
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Run this workflow from main."
+            exit 1
+          fi
+
+      - name: Sign in to Azure
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Create VNet and subnet
+        env:
+          RESOURCE_GROUP: ${{ inputs.resource_group }}
+          LOCATION: ${{ inputs.location }}
+          VNET_NAME: ${{ inputs.vnet_name }}
+          ADDRESS_PREFIX: ${{ inputs.address_prefix }}
+          SUBNET_NAME: ${{ inputs.subnet_name }}
+          SUBNET_PREFIX: ${{ inputs.subnet_prefix }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          existing_vnets=$(az network vnet list --resource-group "$RESOURCE_GROUP" --output json)
+          if jq -e --arg name "$VNET_NAME" \
+            'any(.[]; .name | ascii_downcase == ($name | ascii_downcase))' \
+            <<< "$existing_vnets" > /dev/null; then
+            echo "::error::VNet already exists in this resource group; refusing to modify it."
+            exit 1
+          fi
+
+          az network vnet create \
+            --resource-group "$RESOURCE_GROUP" \
+            --location "$LOCATION" \
+            --name "$VNET_NAME" \
+            --address-prefixes "$ADDRESS_PREFIX" \
+            --subnet-name "$SUBNET_NAME" \
+            --subnet-prefixes "$SUBNET_PREFIX" \
+            --output json
